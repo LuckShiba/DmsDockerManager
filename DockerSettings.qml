@@ -1,26 +1,35 @@
 import QtQuick
 import qs.Common
-import qs.Widgets
 import qs.Modules.Plugins
+import qs.DCommon.Widgets
 
 PluginSettings {
     id: root
     pluginId: DockerService.pluginId
 
-    StyledText {
-        width: parent.width
-        text: "Docker Manager Settings"
-        font.pixelSize: Theme.fontSizeLarge
-        font.weight: Font.Bold
-        color: Theme.surfaceText
-    }
+    component SectionTitle: Column {
+        id: section
 
-    StyledText {
+        property string text: ""
+
         width: parent.width
-        text: "Configure how Docker containers are monitored and managed from your bar."
-        font.pixelSize: Theme.fontSizeSmall
-        color: Theme.surfaceVariantText
-        wrapMode: Text.WordWrap
+        spacing: Theme.spacingM
+
+        StyledRect {
+            width: parent.width
+            height: Theme.dividerWidth
+            radius: 0
+            color: Theme.outlineVariant
+        }
+
+        StyledText {
+            width: parent.width
+            text: section.text
+            font.pixelSize: Theme.fontSizeMedium
+            font.weight: Theme.fontWeightMedium
+            color: Theme.primary
+            elide: Text.ElideRight
+        }
     }
 
     StringSetting {
@@ -29,6 +38,26 @@ PluginSettings {
         description: "Path or name of the container runtime binary to use (e.g., 'docker' or 'podman')."
         defaultValue: DockerService.defaults.dockerBinary
         placeholder: DockerService.defaults.dockerBinary
+    }
+
+    StringSetting {
+        settingKey: "terminalApp"
+        label: "Terminal Application"
+        description: "Command used to launch terminal windows for exec and logs."
+        defaultValue: DockerService.defaults.terminalApp
+        placeholder: DockerService.defaults.terminalApp
+    }
+
+    StringSetting {
+        settingKey: "shellPath"
+        label: "Shell Path"
+        description: "Shell to use when executing commands in containers (note: many containers will only have /bin/sh installed.)"
+        defaultValue: DockerService.defaults.shellPath
+        placeholder: DockerService.defaults.shellPath
+    }
+
+    SectionTitle {
+        text: "Refresh"
     }
 
     SliderSetting {
@@ -53,20 +82,8 @@ PluginSettings {
         leftIcon: "sync"
     }
 
-    StringSetting {
-        settingKey: "terminalApp"
-        label: "Terminal Application"
-        description: "Command used to launch terminal windows for exec and logs."
-        defaultValue: DockerService.defaults.terminalApp
-        placeholder: DockerService.defaults.terminalApp
-    }
-
-    StringSetting {
-        settingKey: "shellPath"
-        label: "Shell Path"
-        description: "Shell to use when executing commands in containers (note: many containers will only have /bin/sh installed.)"
-        defaultValue: DockerService.defaults.shellPath
-        placeholder: DockerService.defaults.shellPath
+    SectionTitle {
+        text: "Display"
     }
 
     ToggleSetting {
@@ -79,7 +96,7 @@ PluginSettings {
     ToggleSetting {
         settingKey: "autoScrollOnExpand"
         label: "Auto-scroll on Expand"
-        description: "Automatically scroll to show expanded content when expanding containers or projects (smoothly follows the expansion animation)."
+        description: "Scroll an expanded container or project into view."
         defaultValue: true
     }
 }
