@@ -77,7 +77,7 @@ Item {
             onRead: data => {
                 try {
                     const event = JSON.parse(data);
-                    const action = event.Status || event.status;
+                    const action = event.Action || event.Status || event.status;
 
                     if (["start", "stop", "die", "died", "kill", "restart", "pause", "unpause", "create", "destroy", "remove", "cleanup"].includes(action)) {
                         console.log(`DockerManager: Container event detected - ${action}`);
