@@ -44,6 +44,23 @@ git clone https://github.com/LuckShiba/DmsDockerManager ~/.config/DankMaterialSh
 3. Enable "Docker Manager"
 4. Add "Docker Manager" to your DankBar widgets list
 
+### Nix
+
+Add the flake as an input:
+
+```nix
+inputs.dms-docker-manager.url = "github:LuckShiba/DmsDockerManager";
+```
+
+Then install it with the NixOS module:
+
+```nix
+programs.dms-shell.plugins.DockerManager.src =
+  inputs.dms-docker-manager.packages.${pkgs.stdenv.hostPlatform.system}.default;
+```
+
+Then enable "Docker Manager" in Settings -> Plugins and add it to your DankBar widgets list.
+
 ## Requirements
 
 - Docker or Podman accessible via `docker` command
