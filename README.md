@@ -53,7 +53,7 @@ git clone https://github.com/LuckShiba/DmsDockerManager ~/.config/DankMaterialSh
 
 Settings available in plugin settings:
 
-- **Docker Binary**: Path to docker or podman binary (default: `docker`)
+- **Container Runtime Binary**: Path or name of container runtime binaries to use, comma-separated (e.g. `docker`, `podman`, or `docker,podman`; default: `docker`)
 - **Debounce Delay**: The delay before refreshing the container list after receiving Docker Events (default: `300ms`)
 - **Background Polling Interval**: Fallback polling interval in case event-based updates aren't working reliably. 0 = disabled. (defualt: `0ms`)
 - **Terminal Application**: Command for terminal windows (default: `alacritty --hold`)
