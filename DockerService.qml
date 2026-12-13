@@ -23,14 +23,46 @@ Item {
     property bool dockerAvailable: false
     property int debounceDelay: defaults.debounceDelay
     property string dockerBinary: defaults.dockerBinary
+    property var runtimeBinaries: []
+    property var availableBinaries: ({})
+    property var containersByRuntime: ({})
+    property var containerRuntimeMap: ({})
+    property var projectRuntimeMap: ({})
     property string terminalApp: defaults.terminalApp
     property string shellPath: defaults.shellPath
     property int pollingInterval: defaults.pollingInterval
+
+    function parseBinaries(value) {
+        const seen = {};
+        const list = [];
+        String(value || defaults.dockerBinary).split(",").forEach(part => {
+            const bin = part.trim();
+            if (bin && !seen[bin]) {
+                seen[bin] = true;
+                list.push(bin);
+            }
+        });
+        return list.length > 0 ? list : [defaults.dockerBinary];
+    }
+
+    function getBinaryForContainer(containerId) {
+        return containerRuntimeMap[containerId] || runtimeBinaries[0] || defaults.dockerBinary;
+    }
+
+    function getBinaryForProject(workingDir) {
+        return projectRuntimeMap[workingDir] || runtimeBinaries[0] || defaults.dockerBinary;
+    }
 
     function loadSettings() {
         const load = key => PluginService.loadPluginData(pluginId, key) || defaults[key];
         debounceDelay = load("debounceDelay");
         dockerBinary = load("dockerBinary");
+        const newBinaries = parseBinaries(dockerBinary);
+        if (JSON.stringify(newBinaries) !== JSON.stringify(runtimeBinaries)) {
+            availableBinaries = ({});
+            containersByRuntime = ({});
+            runtimeBinaries = newBinaries;
+        }
         terminalApp = load("terminalApp");
         shellPath = load("shellPath");
         pollingInterval = load("pollingInterval");
@@ -52,14 +84,8 @@ Item {
         }
     }
 
-    function getDockerEventCommand() {
-        return [dockerBinary, "events", "--format", "json", "--filter", "type=container"];
-    }
-
-    onDockerBinaryChanged: {
-        eventsProcess.running = false;
-        eventsProcess.command = getDockerEventCommand();
-        eventsProcess.running = true;
+    function getDockerEventCommand(binary) {
+        return [binary || runtimeBinaries[0] || defaults.dockerBinary, "events", "--format", "json", "--filter", "type=container"];
     }
 
     property var debounceTimer: Timer {
@@ -69,45 +95,55 @@ Item {
         onTriggered: fetchContainers()
     }
 
-    property var eventsProcess: Process {
-        command: getDockerEventCommand()
-        running: false
+    Instantiator {
+        id: eventsInstantiator
+        model: root.runtimeBinaries
 
-        stdout: SplitParser {
-            onRead: data => {
-                try {
-                    const event = JSON.parse(data);
-                    const action = event.Status || event.status;
+        delegate: Item {
+            required property string modelData
+            readonly property string binary: modelData
 
-                    if (["start", "stop", "die", "died", "kill", "restart", "pause", "unpause", "create", "destroy", "remove", "cleanup"].includes(action)) {
-                        console.log(`DockerManager: Container event detected - ${action}`);
-                        debounceTimer.restart();
+            property var eventsProcess: Process {
+                command: root.getDockerEventCommand(binary)
+                running: true
+
+                stdout: SplitParser {
+                    onRead: data => {
+                        try {
+                            const event = JSON.parse(data);
+                            const action = event.Status || event.status;
+
+                            if (["start", "stop", "die", "died", "kill", "restart", "pause", "unpause", "create", "destroy", "remove", "cleanup"].includes(action)) {
+                                console.log(`DockerManager (${binary}): Container event detected - ${action}`);
+                                root.debounceTimer.restart();
+                            }
+                        } catch (e) {
+                            console.error(`DockerManager (${binary}): Failed to parse container event:`, e, data);
+                        }
                     }
-                } catch (e) {
-                    console.error("DockerManager: Failed to parse docker event:", e, data);
+                }
+
+                onRunningChanged: {
+                    if (!running) {
+                        console.log(`DockerManager (${binary}): Container events process not running`);
+                        restartTimer.start();
+                    }
                 }
             }
-        }
 
-        onRunningChanged: {
-            if (!running) {
-                console.log("DockerManager: Docker events process not running");
-                restartTimer.start();
-            }
-        }
-    }
-
-    property var restartTimer: Timer {
-        interval: 5000
-        running: false
-        repeat: false
-        onTriggered: {
-            if (dockerAvailable) {
-                console.log("DockerManager: Attempting to restart events listener...");
-                eventsProcess.running = true;
-            } else {
-                refresh();
-                eventsProcess.running = true;
+            property var restartTimer: Timer {
+                interval: 5000
+                running: false
+                repeat: false
+                onTriggered: {
+                    if (root.availableBinaries[binary]) {
+                        console.log(`DockerManager (${binary}): Attempting to restart events listener...`);
+                        eventsProcess.running = true;
+                    } else {
+                        root.refresh();
+                        eventsProcess.running = true;
+                    }
+                }
             }
         }
     }
@@ -135,28 +171,47 @@ Item {
         }, 100);
 
         refresh();
-
-        eventsProcess.running = true;
     }
 
     function refresh() {
-        Proc.runCommand(`${pluginId}.dockerCheck`, [dockerBinary, "info"], (stdout, exitCode) => {
-            root.dockerAvailable = exitCode === 0;
-            PluginService.setGlobalVar("dockerManager", "dockerAvailable", dockerAvailable);
-            if (dockerAvailable) {
-                fetchContainers();
-            } else {
-                updateContainers();
-                availabilityRetryTimer.start();
-            }
-        }, 100);
+        runtimeBinaries.forEach(bin => {
+            Proc.runCommand(`${pluginId}.dockerCheck.${bin}`, [bin, "info"], (stdout, exitCode) => {
+                if (!runtimeBinaries.includes(bin))
+                    return;
+                const isAvail = exitCode === 0;
+                availableBinaries[bin] = isAvail;
+                const anyAvailable = runtimeBinaries.some(b => availableBinaries[b]);
+                root.dockerAvailable = anyAvailable;
+                PluginService.setGlobalVar("dockerManager", "dockerAvailable", root.dockerAvailable);
+                if (isAvail) {
+                    fetchContainersForBinary(bin);
+                } else {
+                    containersByRuntime[bin] = [];
+                    rebuildAndPublishContainers();
+                    if (!anyAvailable) {
+                        availabilityRetryTimer.start();
+                    }
+                }
+            }, 100);
+        });
     }
 
     function fetchContainers() {
-        Proc.runCommand(`${pluginId}.dockerInspect`, ["sh", "-c", sh`${dockerBinary} container inspect $(${dockerBinary} container ls -aq)`], (stdout, exitCode) => {
+        runtimeBinaries.forEach(bin => {
+            if (availableBinaries[bin]) {
+                fetchContainersForBinary(bin);
+            }
+        });
+    }
+
+    function fetchContainersForBinary(bin) {
+        const cmd = sh`ids=$(${bin} container ls -aq); if [ -n "$ids" ]; then ${bin} container inspect $ids; else echo '[]'; fi`;
+        Proc.runCommand(`${pluginId}.dockerInspect.${bin}`, ["sh", "-c", cmd], (stdout, exitCode) => {
+            if (!runtimeBinaries.includes(bin))
+                return;
             if (exitCode === 0) {
                 try {
-                    const containers = JSON.parse(stdout).map(container => {
+                    const parsed = JSON.parse(stdout).map(container => {
                         try {
                             const labels = container.Config?.Labels || {};
                             const state = container.State?.Status || "";
@@ -184,6 +239,7 @@ Item {
 
                             return {
                                 id: container.Id || "",
+                                runtime: bin,
                                 name: container.Name?.replace(/^\//, "") || "",
                                 status: `${state.charAt(0).toUpperCase() + state.slice(1)}`,
                                 state: state,
@@ -199,58 +255,84 @@ Item {
                                 composeConfigFiles: labels["com.docker.compose.project.config_files"] || "compose.yaml"
                             };
                         } catch (e) {
-                            console.error("DockerManager: Failed to parse container data:", e, container);
+                            console.error(`DockerManager (${bin}): Failed to parse container data:`, e, container);
                             return null;
                         }
-                    }).filter(c => c !== null).sort((a, b) => {
-                        const priority = {
-                            running: 1,
-                            paused: 2,
-                            default: 3
-                        };
-                        const aPriority = priority[a.state] || priority.default;
-                        const bPriority = priority[b.state] || priority.default;
-                        if (aPriority !== bPriority)
-                            return aPriority - bPriority;
-                        if (a.lastActivity !== b.lastActivity)
-                            return b.lastActivity - a.lastActivity;
-                        return a.name.localeCompare(b.name);
-                    });
+                    }).filter(c => c !== null);
 
-                    const projectMap = {};
-                    containers.forEach(container => {
-                        if (container.composeProject) {
-                            if (!projectMap[container.composeProject]) {
-                                projectMap[container.composeProject] = {
-                                    name: container.composeProject,
-                                    containers: [],
-                                    runningCount: 0,
-                                    totalCount: 0,
-                                    workingDir: container.composeWorkingDir,
-                                    configFile: container.composeConfigFiles
-                                };
-                            }
-                            projectMap[container.composeProject].containers.push(container);
-                            projectMap[container.composeProject].totalCount++;
-                            if (container.isRunning) {
-                                projectMap[container.composeProject].runningCount++;
-                            }
-                        }
-                    });
-
-                    updateContainers(containers, containers.filter(c => c.isRunning).length, Object.values(projectMap).sort((a, b) => {
-                        if (a.runningCount !== b.runningCount)
-                            return b.runningCount - a.runningCount;
-                        return a.name.localeCompare(b.name);
-                    }));
+                    containersByRuntime[bin] = parsed;
+                    rebuildAndPublishContainers();
                 } catch (e) {
-                    console.error("DockerManager: Failed to parse docker inspect output:", e);
-                    updateContainers();
+                    console.error(`DockerManager (${bin}): Failed to parse inspect output:`, e);
+                    containersByRuntime[bin] = [];
+                    rebuildAndPublishContainers();
                 }
             } else {
-                updateContainers();
+                containersByRuntime[bin] = [];
+                rebuildAndPublishContainers();
             }
         }, 100);
+    }
+
+    function rebuildAndPublishContainers() {
+        const merged = [];
+        runtimeBinaries.forEach(bin => {
+            const list = containersByRuntime[bin];
+            if (Array.isArray(list)) {
+                list.forEach(c => merged.push(c));
+            }
+        });
+
+        const containers = merged.sort((a, b) => {
+            const priority = {
+                running: 1,
+                paused: 2,
+                default: 3
+            };
+            const aPriority = priority[a.state] || priority.default;
+            const bPriority = priority[b.state] || priority.default;
+            if (aPriority !== bPriority)
+                return aPriority - bPriority;
+            if (a.lastActivity !== b.lastActivity)
+                return b.lastActivity - a.lastActivity;
+            return a.name.localeCompare(b.name);
+        });
+
+        const newContainerRuntimeMap = {};
+        const newProjectRuntimeMap = {};
+        const projectMap = {};
+        containers.forEach(container => {
+            newContainerRuntimeMap[container.id] = container.runtime;
+            if (container.composeWorkingDir) {
+                newProjectRuntimeMap[container.composeWorkingDir] = container.runtime;
+            }
+            if (container.composeProject) {
+                if (!projectMap[container.composeProject]) {
+                    projectMap[container.composeProject] = {
+                        name: container.composeProject,
+                        containers: [],
+                        runningCount: 0,
+                        totalCount: 0,
+                        workingDir: container.composeWorkingDir,
+                        configFile: container.composeConfigFiles
+                    };
+                }
+                projectMap[container.composeProject].containers.push(container);
+                projectMap[container.composeProject].totalCount++;
+                if (container.isRunning) {
+                    projectMap[container.composeProject].runningCount++;
+                }
+            }
+        });
+
+        containerRuntimeMap = newContainerRuntimeMap;
+        projectRuntimeMap = newProjectRuntimeMap;
+
+        updateContainers(containers, containers.filter(c => c.isRunning).length, Object.values(projectMap).sort((a, b) => {
+            if (a.runningCount !== b.runningCount)
+                return b.runningCount - a.runningCount;
+            return a.name.localeCompare(b.name);
+        }));
     }
 
     function updateContainers(containers = [], runningContainers = 0, composeProjects = []) {
@@ -260,12 +342,13 @@ Item {
     }
 
     function executeAction(containerId, action) {
+        const bin = getBinaryForContainer(containerId);
         const commands = {
-            start: [dockerBinary, "start", containerId],
-            stop: [dockerBinary, "stop", containerId],
-            restart: [dockerBinary, "restart", containerId],
-            pause: [dockerBinary, "pause", containerId],
-            unpause: [dockerBinary, "unpause", containerId]
+            start: [bin, "start", containerId],
+            stop: [bin, "stop", containerId],
+            restart: [bin, "restart", containerId],
+            pause: [bin, "pause", containerId],
+            unpause: [bin, "unpause", containerId]
         };
 
         if (commands[action]) {
@@ -284,6 +367,7 @@ Item {
             console.error("DockerManager: Cannot execute compose action without working directory");
             return false;
         }
+        const bin = getBinaryForProject(workingDir);
         const configFlags = [];
         for (const configFile of configFiles.split(',')) {
             configFlags.push("-f", configFile.trim());
@@ -299,13 +383,13 @@ Item {
         };
 
         if (action === "logs") {
-            const cmd = sh`cd ${workingDir} && ${dockerBinary} compose ${configFlags} logs -f`;
+            const cmd = sh`cd ${workingDir} && ${bin} compose ${configFlags} logs -f`;
             Quickshell.execDetached(["sh", "-c", sh`${raw(terminalApp)} -e sh -c ${cmd}`]);
             return true;
         }
 
         if (composeCommands[action]) {
-            const cmd = ["sh", "-c", sh`cd ${workingDir} && ${dockerBinary} compose ${configFlags} ${composeCommands[action]}`];
+            const cmd = ["sh", "-c", sh`cd ${workingDir} && ${bin} compose ${configFlags} ${composeCommands[action]}`];
             const cmdArray = systemdRunAvailable ? ["systemd-run", "--user", "--scope", "--", ...cmd] : cmd;
             Quickshell.execDetached(cmdArray);
             Qt.callLater(() => {
@@ -317,11 +401,13 @@ Item {
     }
 
     function openLogs(containerId) {
-        Quickshell.execDetached(["sh", "-c", sh`${raw(terminalApp)} -e ${dockerBinary} logs -f ${containerId}`]);
+        const bin = getBinaryForContainer(containerId);
+        Quickshell.execDetached(["sh", "-c", sh`${raw(terminalApp)} -e ${bin} logs -f ${containerId}`]);
     }
 
     function openExec(containerId) {
-        Quickshell.execDetached(["sh", "-c", sh`${raw(terminalApp)} -e ${dockerBinary} exec -it ${containerId} ${shellPath}`]);
+        const bin = getBinaryForContainer(containerId);
+        Quickshell.execDetached(["sh", "-c", sh`${raw(terminalApp)} -e ${bin} exec -it ${containerId} ${shellPath}`]);
     }
 
     function sh(literals, ...values) {

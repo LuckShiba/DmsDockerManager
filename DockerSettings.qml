@@ -35,7 +35,7 @@ PluginSettings {
     StringSetting {
         settingKey: "dockerBinary"
         label: "Container Runtime Binary"
-        description: "Path or name of the container runtime binary to use (e.g., 'docker' or 'podman')."
+        description: "Path or name of container runtime binaries to use, comma-separated (e.g., 'docker', 'podman', or 'docker,podman')."
         defaultValue: DockerService.defaults.dockerBinary
         placeholder: DockerService.defaults.dockerBinary
     }
