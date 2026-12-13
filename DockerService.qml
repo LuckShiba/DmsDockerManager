@@ -252,7 +252,7 @@ Item {
                                 composeProject: labels["com.docker.compose.project"] || labels["io.podman.compose.project"] || "",
                                 composeService: labels["com.docker.compose.service"] || labels["io.podman.compose.service"] || "",
                                 composeWorkingDir: labels["com.docker.compose.project.working_dir"] || "",
-                                composeConfigFiles: labels["com.docker.compose.project.config_files"] || "compose.yaml"
+                                composeConfigFiles: labels["com.docker.compose.project.config_files"] || ""
                             };
                         } catch (e) {
                             console.error(`DockerManager (${bin}): Failed to parse container data:`, e, container);
@@ -316,12 +316,25 @@ Item {
                         workingDir: container.composeWorkingDir,
                         configFile: container.composeConfigFiles
                     };
+                } else {
+                    if (!projectMap[container.composeProject].workingDir && container.composeWorkingDir) {
+                        projectMap[container.composeProject].workingDir = container.composeWorkingDir;
+                    }
+                    if (!projectMap[container.composeProject].configFile && container.composeConfigFiles) {
+                        projectMap[container.composeProject].configFile = container.composeConfigFiles;
+                    }
                 }
                 projectMap[container.composeProject].containers.push(container);
                 projectMap[container.composeProject].totalCount++;
                 if (container.isRunning) {
                     projectMap[container.composeProject].runningCount++;
                 }
+            }
+        });
+
+        Object.values(projectMap).forEach(project => {
+            if (!project.configFile) {
+                project.configFile = "compose.yaml";
             }
         });
 
